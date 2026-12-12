@@ -46,12 +46,34 @@ func (e {{$IfaceName}}Impl[T]) {{.Name}}({{.ParamsString}}) ({{.ResultString}}) 
 
 {{range .Structs}}
 type {{.Name}}Typer struct {
+	tableName string
 	{{range .Fields -}}
 	{{.Name}} {{.Type}}
 	{{end}}
 }
 
+func (t {{.Name}}Typer) TableName() string { return t.tableName }
+
+func (t {{.Name}}Typer) WithTable(tableName string) {{.Name}}Typer {
+	return {{.Name}}Typer{
+		tableName: tableName,
+		{{range .Fields -}}
+		{{.Name}}: t.{{.Name}}.WithTable(tableName),
+		{{end}}
+	}
+}
+
+func (t {{.Name}}Typer) InjectTable() {{.Name}}Typer {
+	return {{.Name}}Typer{
+		tableName: t.tableName,
+		{{range .Fields -}}
+		{{.Name}}: t.{{.Name}}.WithTable(t.tableName),
+		{{end}}
+	}
+}
+
 var {{.Name}} = {{.Name}}Typer {
+	tableName: "{{.TableName}}",
 	{{range .Fields -}}
 	{{.Name}}: {{.Value}},
 	{{end -}}

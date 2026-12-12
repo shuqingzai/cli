@@ -182,10 +182,32 @@ func (e _QueryImpl[T]) FilterWithTime(ctx context.Context, start time.Time, end 
 	return result, err
 }
 
-var Params = struct {
-	Name field.String
-	Age  field.Number[int]
-}{
-	Name: field.String{}.WithColumn("name"),
-	Age:  field.Number[int]{}.WithColumn("age"),
+type ParamsTyper struct {
+	tableName string
+	Name      field.String
+	Age       field.Number[int]
+}
+
+func (t ParamsTyper) TableName() string { return t.tableName }
+
+func (t ParamsTyper) WithTable(tableName string) ParamsTyper {
+	return ParamsTyper{
+		tableName: tableName,
+		Name:      t.Name.WithTable(tableName),
+		Age:       t.Age.WithTable(tableName),
+	}
+}
+
+func (t ParamsTyper) InjectTable() ParamsTyper {
+	return ParamsTyper{
+		tableName: t.tableName,
+		Name:      t.Name.WithTable(t.tableName),
+		Age:       t.Age.WithTable(t.tableName),
+	}
+}
+
+var Params = ParamsTyper{
+	tableName: "",
+	Name:      field.String{}.WithColumn("name"),
+	Age:       field.Number[int]{}.WithColumn("age"),
 }

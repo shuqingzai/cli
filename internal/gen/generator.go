@@ -36,6 +36,8 @@ type (
 		Structs           []Struct
 		Config            *genconfig.Config
 		applicableConfigs []*genconfig.Config
+		stringConsts      map[string]string
+		tableNameExprs    map[string]ast.Expr
 		inputPath         string
 		relPath           string
 		goModDir          string
@@ -65,9 +67,10 @@ type (
 		Type string
 	}
 	Struct struct {
-		Name   string
-		Doc    string
-		Fields []Field
+		Name      string
+		TableName string
+		Doc       string
+		Fields    []Field
 	}
 	Field struct {
 		Name        string
@@ -267,6 +270,7 @@ func (g *Generator) processFile(inputFile, inputRoot string) error {
 	}
 
 	ast.Walk(file, f)
+	file.resolveTableNames()
 
 	// Store every processed file so configs in any file are discoverable
 	g.Files[file.inputPath] = file
@@ -508,6 +512,15 @@ func (p *File) Visit(n ast.Node) (w ast.Visitor) {
 				}
 			}
 		}
+		if n.Tok == token.CONST {
+			for _, spec := range n.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					p.collectStringConst(vs)
+				}
+			}
+		}
+	case *ast.FuncDecl:
+		p.recordTableNameMethod(n)
 	case *ast.TypeSpec:
 		if data, ok := n.Type.(*ast.InterfaceType); ok {
 			p.Interfaces = append(p.Interfaces, p.processInterfaceType(n, data))
@@ -535,6 +548,89 @@ func (p *File) tryParseConfig(vs *ast.ValueSpec) *genconfig.Config {
 		}
 	}
 	return nil
+}
+
+// collectStringConst collects package-level string constant literals so that
+// TableName method bodies referencing a constant can be resolved after the walk.
+func (p *File) collectStringConst(vs *ast.ValueSpec) {
+	for i, v := range vs.Values {
+		lit, ok := v.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING || i >= len(vs.Names) {
+			continue
+		}
+		s, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			continue
+		}
+		if p.stringConsts == nil {
+			p.stringConsts = make(map[string]string)
+		}
+		p.stringConsts[vs.Names[i].Name] = s
+	}
+}
+
+// recordTableNameMethod records the single-return-statement body expression of a
+// TableName method keyed by its receiver type name; actual resolution happens in
+// resolveTableNames after the walk, since constants and methods may appear in
+// any order in the source.
+func (p *File) recordTableNameMethod(fn *ast.FuncDecl) {
+	if fn.Name.Name != "TableName" || fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return
+	}
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return
+	}
+	recv := receiverTypeName(fn.Recv.List[0].Type)
+	if recv == "" {
+		return
+	}
+	if p.tableNameExprs == nil {
+		p.tableNameExprs = make(map[string]ast.Expr)
+	}
+	p.tableNameExprs[recv] = ret.Results[0]
+}
+
+// receiverTypeName returns the type name of a value or pointer method receiver.
+func receiverTypeName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.StarExpr:
+		if id, ok := t.X.(*ast.Ident); ok {
+			return id.Name
+		}
+	}
+	return ""
+}
+
+// resolveTableNames resolves each struct's table name from its recorded TableName
+// method body: a string literal is taken as is, an identifier is looked up among
+// the file's string constants. Anything else (cross-package constants, dynamic
+// expressions, multiple return statements) leaves TableName empty and the
+// generated Typer falls back to the table-less shape.
+func (p *File) resolveTableNames() {
+	for i := range p.Structs {
+		s := &p.Structs[i]
+		expr, ok := p.tableNameExprs[s.Name]
+		if !ok {
+			continue
+		}
+		switch v := expr.(type) {
+		case *ast.BasicLit:
+			if v.Kind == token.STRING {
+				if name, err := strconv.Unquote(v.Value); err == nil {
+					s.TableName = name
+				}
+			}
+		case *ast.Ident:
+			s.TableName = p.stringConsts[v.Name]
+		}
+	}
+	p.tableNameExprs = nil
 }
 
 func (p File) UsedTypedAPI() bool {
